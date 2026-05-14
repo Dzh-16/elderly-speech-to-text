@@ -19,6 +19,8 @@ dependencies:
   flutter_secure_storage: ^9.0.0
   # 路径
   path_provider: ^2.1.1
+  # HTTP 请求（在线 API）
+  http: ^1.1.0
   # 离线语音识别引擎
   sherpa_onnx: ^1.13.1
 

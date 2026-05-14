@@ -4,11 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概述
 
-面向听力障碍/听力下降老人的实时语音转文字 Flutter App。MVP 阶段语音识别为 Mock 实现，离线/在线模式可切换。
+面向听力障碍老人的实时语音转文字 Flutter App。sherpa-onnx 离线识别已完整集成，Windows 桌面已验证可运行，在线模式待接入真实 API。
 
 ## 运行命令
 
-此环境 Flutter SDK 位于 `E:\Program\flutter`，需先设镜像：
+Flutter SDK 位于 `E:\Program\flutter`，需先设镜像和 PATH：
 
 ```powershell
 $env:FLUTTER_STORAGE_BASE_URL = "https://storage.flutter-io.cn"
@@ -16,57 +16,81 @@ $env:PUB_HOSTED_URL = "https://pub.flutter-io.cn"
 $env:Path = "E:\Program\flutter\bin;$env:Path"
 ```
 
-安装依赖：`flutter pub get`
-
-运行（无 Android SDK，用 Edge 或 Windows 桌面）：
-
 ```powershell
-flutter run -d edge       # 浏览器（已验证可用）
-flutter run -d windows    # Windows 桌面（需先解决工具下载缓存冲突）
+flutter pub get                          # 安装依赖
+flutter run -d edge                      # Web 调试（sherpa-onnx 自动回退 mock）
 ```
 
-传入在线 API Key：`flutter run -d edge --dart-define=ONLINE_ASR_API_KEY=xxx`
+**Windows 桌面运行**（两步，因为 `flutter run -d windows` 调试器连接会超时）：
+
+```powershell
+# 步骤 1：构建（每次改代码后需要）
+flutter build windows --debug
+
+# 步骤 2：启动（代码没改的话只需要这步）
+Start-Process "build\windows\x64\runner\Debug\elderly_speech_to_text.exe"
+```
+
+> `pubspec.yaml` 中有 `dependency_overrides: record_linux: ^1.3.0` 修复 Windows 编译兼容性，不要删除。
 
 ## 核心架构
 
-**服务模式切换**：`SpeechRecognitionService` 是抽象接口（`initialize()` / `startListening()` → `Stream<TranscriptSegment>` / `stopListening()` / `dispose()`）。`OfflineSpeechService` 和 `OnlineSpeechService` 分别实现该接口。HomePage 在切换模式时调用 `_buildService()` → `_initService()` 重建服务实例并重新初始化。UI 层不感知具体实现。
+**服务接口**：`SpeechRecognitionService` 抽象类定义 `initialize()` / `startListening()` → `Stream<TranscriptSegment>` / `stopListening()` / `dispose()`。`OfflineSpeechService` 和 `OnlineSpeechService` 分别实现。
 
-**状态管理**：HomePage 使用纯 `setState`（无 Provider/Bloc）。所有状态（模式、字号、识别中、错误信息）集中在 `_HomePageState`。AppConfig 通过构造函数注入，为 `ChangeNotifier` 但当前仅在 SettingsPage 调用其 setter。
+**AudioCaptureService 共享**：HomePage 创建一个 `AudioCaptureService` 实例，注入到 `OfflineSpeechService` 构造函数。HomePage 用它订阅 `amplitudeStream`（音量条），OfflineSpeechService 用它调用 `startCaptureStream()`（PCM 流送 sherpa-onnx）。两者共享同一个底层 `AudioRecorder`，不会冲突。
 
-**实时转写流**：`SpeechRecognitionService.startListening()` 返回 `Stream<TranscriptSegment>`。HomePage 用 `_transcriptSubscription` 订阅该流，每次收到新 segment 追加到 `_segments` 列表并 `setState` 触发重建。`LargeTextDisplay` 用 `SingleChildScrollView(reverse: true)` 自动滚动到底部。
+**状态管理**：纯 `setState`，无 Provider/Bloc。`_HomePageState` 持有所有状态（模式、字号、isListening、音量、segments 列表）。
 
-**模式切换数据流**：`HomePage` → `Navigator.push(SettingsPage)` → SettingsPage 返回 `RecognitionMode` → HomePage 调用 `switchMode()` 停止当前识别 → 释放旧服务 → 构建新服务 → 重新初始化。
+**Segment 替换规则**（HomePage）：中间结果（isFinal=false）和最终结果（isFinal=true）都**替换**上一个未完结行。只有上一行已完结时新结果才**追加**。这样说话时文字实时更新不重复，说完后换行。
 
-## sherpa-onnx 离线识别架构
+## sherpa-onnx 离线识别
 
-`sherpa_onnx` 依赖 `dart:ffi` 无法在 Web 编译。使用条件导入隔离：
+条件导入结构（`dart:ffi` 在 Web 不可用）：
 
 ```
-offline_speech_service.dart          ← 条件导入适配器
+offline_speech_service.dart
   ├── sherpa_onnx_adapter_native.dart  (dart.library.ffi → 真实 sherpa_onnx)
-  └── sherpa_onnx_adapter_stub.dart    (fallback → 方法返回空)
+  └── sherpa_onnx_adapter_stub.dart    (Web/mock fallback)
 ```
 
-`SherpaOnnxRecognizerAdapter` 封装了所有 sherpa-onnx 调用：
-`initBindings()` → `createRecognizer()` → `createStream()` → `acceptWaveform()` →
-`isReady()` → `decode()` → `getResultText()` → `isEndpoint()` → `reset()` → `freeStream()` → `freeRecognizer()`
+**模型加载**：`_prepareModelFiles()` 先尝试项目目录文件系统路径 `assets/models/<modelDir>/`，失败才走 Flutter asset bundle。桌面端直接文件系统加载（跳过 asset 打包）。
 
-音频流路径：`AudioCaptureService.startCaptureStream()` → PCM Uint8List → `AudioConverter.pcm16ToFloat32()` → Float32List → `adapter.acceptWaveform()` → 解码 → `getResultText()` → `TranscriptSegment` 流
+**音频管线**：
+```
+AudioCaptureService.startCaptureStream()  →  PCM Uint8List
+  →  AudioConverter.pcm16ToFloat32()      →  Float32List
+  →  adapter.acceptWaveform()              →  sherpa-onnx
+  →  while (isReady) decode()             →  解码
+  →  getResultText()                       →  文字
+  →  isEndpoint() → reset()               →  句子边界
+```
 
-### 接入真实 ASR 的修改点
+**去重策略**：每帧记录 `textBefore`，acceptWaveform + decode 后比较 `textAfter`，只在有解码且文本变化时才 emit。
 
-- **离线已完成**：sherpa-onnx 已集成，下载模型放入 `assets/models/` 即可
-- **在线待接入** `lib/services/online_speech_service.dart`：替换 `_startMockOnlineTranscription()` 为 WebSocket/HTTP API，API Key 从 `AppConfig.onlineApiKey` 读取
+**标点检测**：`_detectPunctuation()` 用最近 30 帧振幅趋势近似语调——结尾上扬→`？`，短促高峰→`！`，否则→`。`。最终结果文本 = `文字 + 标点 + \n`。
 
-## 平台与设备
+**模型文件**（不提交 Git，需用户手动下载）：4 个文件放入 `assets/models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/`：`encoder-epoch-99-avg-1.int8.onnx`（174MB）、`decoder-epoch-99-avg-1.onnx`（14MB）、`joiner-epoch-99-avg-1.onnx`（13MB）、`tokens.txt`（55KB）。`tokens.txt` 已提交 Git。
 
-- 主目标 Android，但当前环境无 Android SDK
-- Web (Edge/Chrome) 用于 UI 调试，sherpa-onnx 自动回退 mock
-- Native (Windows/Android) 支持真实 sherpa-onnx
-- Windows 构建工具下载偶有文件锁冲突
+## 模式切换
 
-## 环境配置
+HomePage → `Navigator.push(SettingsPage)` → 返回 `RecognitionMode` → `switchMode()` → `_buildService()` 重建服务 → `_initService()` 重新初始化。UI 层不感知具体实现。
 
-- `.env.example` 是模板，实际 `.env` 已在 `.gitignore` 排除
-- API Key 通过 `--dart-define=ONLINE_ASR_API_KEY=xxx` 传入，由 `AppConfig` 中 `String.fromEnvironment` 读取
-- `permission_handler` 和 `record` 在 Web 平台功能有限，Mock 模式不受影响
+## 关键文件
+
+| 文件 | 职责 |
+|------|------|
+| `lib/pages/home_page.dart` | 核心页面：权限检查、音频/识别启停、segment 替换规则、错误展示 |
+| `lib/services/offline_speech_service.dart` | sherpa-onnx 完整管线：模型加载、音频送识别、解码、标点、去重 |
+| `lib/services/audio_capture_service.dart` | `record` 包封装：权限、startCaptureStream、振幅广播流 |
+| `lib/services/sherpa_onnx_adapter_native.dart` | 条件导入 native 端：封装 OnlineRecognizer CRUD |
+| `lib/utils/audio_converter.dart` | PCM 16-bit → Float32 转换 |
+
+## 在线语音识别
+
+`OnlineSpeechService` 使用百度语音 REST API，分段上传策略：持续录音 → 每 3 秒将累积 PCM 音频 base64 编码后 POST 到 API → 解析 JSON 结果 → 输出 `TranscriptSegment`（isFinal=true）。
+
+**API Key 获取**：`AppConfig` 从 `--dart-define` 读取 `ONLINE_ASR_API_KEY` 和 `ONLINE_ASR_API_SECRET`。Token 通过百度 OAuth 接口获取（`https://aip.baidubce.com/oauth/2.0/token`），有效期 30 天，每天自动刷新。
+
+**扩展其他 API**：修改 `_fetchAccessToken()` 和 `_recognizeChunk()` 两个方法即可，接口不变。
+
+**在线模式启动流程**：点击开始 → 弹出隐私提示（同意/取消）→ 同意后检查麦克风权限 → 开始录音+上传。

@@ -8,16 +8,20 @@ class AppConfig extends ChangeNotifier {
   // ==================== 在线 API 配置 ====================
 
   String? _onlineApiKey;
+  String? _onlineApiSecret;
   String? _onlineApiUrl;
   String? _onlineApiProvider;
 
-  /// 在线语音识别 API Key
+  /// 在线语音识别 API Key（百度为 client_id）
   String? get onlineApiKey => _onlineApiKey;
+
+  /// 在线语音识别 API Secret（百度为 client_secret）
+  String? get onlineApiSecret => _onlineApiSecret;
 
   /// 在线语音识别 API 地址
   String? get onlineApiUrl => _onlineApiUrl;
 
-  /// 在线识别服务商
+  /// 在线识别服务商：baidu / azure / custom
   String? get onlineApiProvider => _onlineApiProvider;
 
   // ==================== 应用设置 ====================
@@ -45,6 +49,10 @@ class AppConfig extends ChangeNotifier {
     // 开发阶段从编译时常量读取（在 main.dart 中通过 --dart-define 传入）
     _onlineApiKey = const String.fromEnvironment(
       'ONLINE_ASR_API_KEY',
+      defaultValue: '',
+    );
+    _onlineApiSecret = const String.fromEnvironment(
+      'ONLINE_ASR_API_SECRET',
       defaultValue: '',
     );
     _onlineApiUrl = const String.fromEnvironment(

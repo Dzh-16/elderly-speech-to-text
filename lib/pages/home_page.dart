@@ -92,7 +92,10 @@ class _HomePageState extends State<HomePage> {
       case RecognitionMode.offline:
         return OfflineSpeechService(capture: _audioCapture);
       case RecognitionMode.online:
-        return OnlineSpeechService(config: widget.appConfig);
+        return OnlineSpeechService(
+          config: widget.appConfig,
+          capture: _audioCapture,
+        );
     }
   }
 
@@ -119,23 +122,27 @@ class _HomePageState extends State<HomePage> {
 
     setState(() => _errorMessage = null);
 
-    // 第一步：检查麦克风权限（离线模式下必须，在线 mock 模式跳过）
-    if (_currentMode == RecognitionMode.offline) {
-      try {
-        final hasPermission = await _audioCapture.hasPermission();
-        if (!hasPermission) {
-          setState(() {
-            _errorMessage = '请允许麦克风权限才能使用语音识别\n'
-                '点击关闭按钮重试，或在系统设置中开启';
-          });
-          return;
-        }
-      } catch (e) {
+    // 第一步：在线模式隐私提示
+    if (_currentMode == RecognitionMode.online) {
+      final accepted = await _showOnlinePrivacyDialog();
+      if (accepted != true) return;
+    }
+
+    // 第二步：检查麦克风权限
+    try {
+      final hasPermission = await _audioCapture.hasPermission();
+      if (!hasPermission) {
         setState(() {
-          _errorMessage = '无法检测麦克风权限，请检查系统设置';
+          _errorMessage = '请允许麦克风权限才能使用语音识别\n'
+              '点击关闭按钮重试，或在系统设置中开启';
         });
         return;
       }
+    } catch (e) {
+      setState(() {
+        _errorMessage = '无法检测麦克风权限，请检查系统设置';
+      });
+      return;
     }
 
     // 第二步：订阅音量变化（离线模式需要，在线 mock 也订阅无妨）
@@ -195,6 +202,33 @@ class _HomePageState extends State<HomePage> {
       _isListening = false;
       _volume = 0.0;
     });
+  }
+
+  Future<bool?> _showOnlinePrivacyDialog() {
+    return showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('隐私提示', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+        content: const Text(
+          '在线识别模式会将您的语音上传到云端 API 进行处理。\n\n'
+          '上传的音频仅用于语音识别，不会用于其他目的。\n\n'
+          '如果您担心隐私，请切换到离线识别模式。',
+          style: TextStyle(fontSize: 18, height: 1.6),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消', style: TextStyle(fontSize: 18)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.orange.shade600),
+            child: const Text('同意并继续', style: TextStyle(fontSize: 18, color: Colors.white)),
+          ),
+        ],
+      ),
+    );
   }
 
   void clearAllText() {

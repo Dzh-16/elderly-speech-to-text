@@ -133,34 +133,28 @@ lib/
 
 ## 在线 API 配置方法
 
-### 方案一：百度语音识别
+### 百度语音识别（已实现）
 
 1. 注册 [百度智能云](https://console.bce.baidu.com/)
-2. 创建应用 → 语音识别 → 获取 API Key 和 Secret Key
-3. 在 `.env` 中配置：
-   ```
-   ONLINE_ASR_API_KEY=你的API_Key
-   ONLINE_ASR_API_URL=https://vop.baidu.com/server_api
-   ONLINE_ASR_PROVIDER=baidu
-   ```
+2. 创建应用 → 语音识别 → 获取 **API Key** 和 **Secret Key**
+3. 通过编译参数运行：
 
-### 方案二：科大讯飞
+```bash
+flutter run -d windows \
+  --dart-define=ONLINE_ASR_API_KEY=你的API_Key \
+  --dart-define=ONLINE_ASR_API_SECRET=你的Secret_Key
+```
 
-1. 注册 [讯飞开放平台](https://www.xfyun.cn/)
-2. 创建应用 → 语音听写 → 获取 AppID、APIKey、APISecret
-3. 配置对应参数
+App 启动后：设置 → 在线识别 → 保存并返回 → 点击开始 → 同意隐私提示 → 开始语音转文字。
 
-### 方案三：阿里云
+> 在线模式下，语音以 3 秒片段上传到百度云端处理，返回识别文字。首次使用会自动获取 access_token（有效期 30 天）。
 
-1. 注册 [阿里云](https://www.aliyun.com/)
-2. 开通智能语音交互服务
-3. 获取 AccessKey ID 和 AccessKey Secret
+### 扩展其他 API（预留）
 
-### 方案四：Azure Speech Services
-
-1. 注册 [Azure](https://azure.microsoft.com/)
-2. 创建 Speech 资源 → 获取 Key 和 Region
-3. 使用 Azure Speech SDK
+- **科大讯飞**：注册 [讯飞开放平台](https://www.xfyun.cn/) → 获取 AppID/APIKey/APISecret
+- **阿里云**：开通智能语音交互 → 获取 AccessKey
+- **Azure**：创建 Speech 资源 → 获取 Key 和 Region
+- **自定义 API**：实现 `OnlineSpeechService` 中的 `_recognizeChunk()` 方法即可
 
 ## 离线 ASR 模型接入（sherpa-onnx）
 
@@ -234,7 +228,7 @@ flutter run -d windows    # Windows 桌面
 ### 高优先级
 - [x] 接入真实离线 ASR 引擎（sherpa-onnx）
 - [x] 实现 AudioCaptureService 的真实录音功能
-- [ ] 接入真实在线 ASR API（百度 / 讯飞 / Azure）
+- [x] 接入真实在线 ASR API（百度语音识别）
 - [ ] 支持横屏模式优化
 
 ### 中优先级

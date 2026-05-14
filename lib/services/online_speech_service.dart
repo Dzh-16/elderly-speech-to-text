@@ -1,165 +1,295 @@
 import 'dart:async';
-import '../utils/app_config.dart';
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'speech_recognition_service.dart';
+import 'audio_capture_service.dart';
 import '../models/transcript_segment.dart';
+import '../utils/app_config.dart';
 
 /// 在线语音识别服务
 ///
-/// 通过云端 API 进行语音识别，准确率更高。
-/// 当前为占位实现（Mock 版本），后续接入真实云端 API。
-///
-/// 支持的 API 接入方案：
-///   - 百度语音识别 REST API / WebSocket API
-///   - 科大讯飞语音听写 WebSocket API
-///   - 阿里云一句话识别 / 实时语音识别
-///   - Azure Cognitive Services Speech-to-Text
-///   - Google Cloud Speech-to-Text
-///
-/// 接入步骤：
-///   1. 在对应平台注册并获取 API Key
-///   2. 在 .env 中配置 API Key
-///   3. 实现 _connectToApi 方法，根据 API 文档发送音频流
-///   4. 解析返回的识别结果，转为 TranscriptSegment 流
+/// 调用云端 ASR API（默认百度语音识别）进行语音转文字。
+/// 采用分段上传策略：持续录音，每 3 秒将累积的 PCM 音频发送到 API。
 class OnlineSpeechService extends SpeechRecognitionService {
-  bool _initialized = false;
-  bool _isListening = false;
-  StreamController<TranscriptSegment>? _streamController;
-  Timer? _mockTimer;
   final AppConfig _config;
+  final AudioCaptureService _capture;
 
-  OnlineSpeechService({required AppConfig config}) : _config = config;
+  bool _isListening = false;
+  bool _isInitialized = false;
+  String? _accessToken;
+
+  StreamController<TranscriptSegment>? _resultController;
+  StreamSubscription<Uint8List>? _audioSub;
+  Timer? _uploadTimer;
+  final List<int> _audioBuffer = [];
+  Timer? _tokenRefreshTimer;
 
   @override
   bool get isListening => _isListening;
 
   @override
-  bool get isInitialized => _initialized;
+  bool get isInitialized => _isInitialized;
+
+  OnlineSpeechService({
+    required AppConfig config,
+    required AudioCaptureService capture,
+  })  : _config = config,
+        _capture = capture;
+
+  // ==================== 初始化 ====================
 
   @override
   Future<void> initialize() async {
-    // TODO: 验证 API Key 是否有效
-    final apiKey = _config.onlineApiKey;
-    if (apiKey == null || apiKey.isEmpty) {
-      throw Exception(
-        '在线 API Key 未配置。\n请在 .env 文件中设置 ONLINE_ASR_API_KEY',
-      );
+    final key = _config.onlineApiKey;
+    if (key == null || key.isEmpty) {
+      _isInitialized = true;
+      // 延迟到 startListening 时才报错，让 HomePage 统一处理
+      return;
     }
 
-    // TODO: 验证网络连接
-    // TODO: 测试 API 连通性
-
-    await Future.delayed(const Duration(milliseconds: 300));
-    _initialized = true;
+    try {
+      await _fetchAccessToken();
+      _startTokenAutoRefresh();
+      _isInitialized = true;
+      debugPrint('OnlineASR: 初始化成功');
+    } catch (e) {
+      debugPrint('OnlineASR: 初始化失败 — $e');
+      _isInitialized = true; // 仍标记为已初始化，错误在 startListening 时展示
+    }
   }
+
+  // ==================== Token 管理（百度 API） ====================
+
+  Future<void> _fetchAccessToken() async {
+    final key = _config.onlineApiKey!;
+    final secret = _config.onlineApiSecret ?? '';
+
+    // 百度 Token 地址固定，与 ASR 地址分离
+    const tokenUrl = 'https://aip.baidubce.com/oauth/2.0/token';
+    final url = '$tokenUrl'
+        '?grant_type=client_credentials'
+        '&client_id=$key'
+        '&client_secret=$secret';
+
+    final response = await http.get(Uri.parse(url)).timeout(
+      const Duration(seconds: 10),
+    );
+
+    if (response.statusCode != 200) {
+      throw Exception('获取 API Token 失败（HTTP ${response.statusCode}）');
+    }
+
+    final json = jsonDecode(response.body);
+    if (json['error'] != null) {
+      throw Exception('获取 API Token 失败：${json['error_description'] ?? json['error']}');
+    }
+
+    _accessToken = json['access_token'];
+    debugPrint('OnlineASR: Token 获取成功');
+  }
+
+  void _startTokenAutoRefresh() {
+    _tokenRefreshTimer?.cancel();
+    _tokenRefreshTimer = Timer.periodic(
+      // 百度 Token 有效期 30 天，每天刷新一次
+      const Duration(hours: 24),
+      (_) async {
+        try {
+          await _fetchAccessToken();
+        } catch (e) {
+          debugPrint('OnlineASR: Token 自动刷新失败 — $e');
+        }
+      },
+    );
+  }
+
+  // ==================== 识别控制 ====================
 
   @override
   Stream<TranscriptSegment> startListening() {
-    if (!_initialized) {
-      throw StateError('在线识别服务尚未初始化，请先调用 initialize()');
-    }
+    _validateReady();
 
-    if (_isListening) {
-      throw StateError('已在识别中，请先停止当前识别');
-    }
-
+    _resultController = StreamController<TranscriptSegment>.broadcast();
     _isListening = true;
-    _streamController = StreamController<TranscriptSegment>.broadcast();
+    _audioBuffer.clear();
 
-    // TODO: 替换为真实的 WebSocket / HTTP 流式识别
-    // 示例（百度语音 WebSocket API）：
-    //
-    // _webSocket = await WebSocket.connect(_config.onlineApiUrl);
-    // _webSocket!.listen((data) {
-    //   final result = parseApiResponse(data);
-    //   _streamController?.add(result);
-    // });
-    //
-    // 示例（Azure Speech SDK）：
-    //
-    // final speechConfig = SpeechConfig.fromSubscription(
-    //   _config.onlineApiKey!, 'eastasia',
-    // );
-    // _recognizer = SpeechRecognizer(speechConfig);
-    // _recognizer!.recognized.listen((event) {
-    //   _streamController?.add(TranscriptSegment(
-    //     text: event.result.text,
-    //     isFinal: true,
-    //     timestamp: DateTime.now(),
-    //   ));
-    // });
-    // await _recognizer!.startContinuousRecognitionAsync();
+    _capture.startCaptureStream().then((pcmStream) {
+      _audioSub = pcmStream.listen(
+        _onAudioData,
+        onError: (e) => _emitError('音频采集错误：$e'),
+      );
+    }).catchError((e) {
+      _emitError('打开麦克风失败：$e');
+    });
 
-    // Mock：模拟在线识别
-    _startMockOnlineTranscription();
+    // 每 3 秒上传一次累积音频
+    _uploadTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      _uploadAndRecognize();
+    });
 
-    return _streamController!.stream;
+    return _resultController!.stream;
   }
+
+  void _validateReady() {
+    if (!_isInitialized) {
+      throw StateError('在线识别服务尚未初始化');
+    }
+    if (_isListening) {
+      throw StateError('已在识别中');
+    }
+    final key = _config.onlineApiKey;
+    if (key == null || key.isEmpty) {
+      throw Exception(
+        '在线 API Key 未配置\n\n请在 .env 或编译参数中设置 ONLINE_ASR_API_KEY\n详见 README.md',
+      );
+    }
+    if (_accessToken == null) {
+      throw Exception('在线 API 认证失败\n请检查 API Key 和 Secret 是否正确');
+    }
+  }
+
+  void _onAudioData(Uint8List bytes) {
+    if (!_isListening) return;
+    _audioBuffer.addAll(bytes);
+  }
+
+  // ==================== 上传和识别 ====================
+
+  Future<void> _uploadAndRecognize() async {
+    if (!_isListening || _audioBuffer.isEmpty) return;
+
+    // 取出当前累积的音频数据
+    final chunk = Uint8List.fromList(_audioBuffer);
+    _audioBuffer.clear();
+
+    try {
+      final text = await _recognizeChunk(chunk);
+
+      if (text.isNotEmpty && !_resultController!.isClosed) {
+        _resultController!.add(TranscriptSegment(
+          text: text,
+          isFinal: true,
+          timestamp: DateTime.now(),
+        ));
+      }
+    } catch (e) {
+      debugPrint('OnlineASR: 识别失败 — $e');
+      if (!_resultController!.isClosed) {
+        _resultController!.add(TranscriptSegment(
+          text: '[识别失败：${_friendlyNetworkError(e.toString())}]',
+          isFinal: true,
+          timestamp: DateTime.now(),
+        ));
+      }
+    }
+  }
+
+  Future<String> _recognizeChunk(Uint8List pcmData) async {
+    final token = _accessToken!;
+
+    // 构建请求体（百度 REST API 格式）
+    final body = {
+      'format': 'pcm',
+      'rate': 16000,
+      'channel': 1,
+      'cuid': 'elderly_stt_app',
+      'token': token,
+      'speech': base64Encode(pcmData),
+      'len': pcmData.length,
+    };
+
+    final baseUrl = _config.onlineApiUrl ?? 'https://vop.baidu.com';
+    final url = '$baseUrl/server_api';
+
+    final response = await http
+        .post(
+          Uri.parse(url),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 10));
+
+    if (response.statusCode != 200) {
+      throw Exception('API 请求失败（HTTP ${response.statusCode}）');
+    }
+
+    final json = jsonDecode(response.body);
+
+    final errNo = json['err_no'];
+    final errMsg = json['err_msg'];
+
+    if (errNo != 0) {
+      throw Exception('识别错误：$errMsg（错误码 $errNo）');
+    }
+
+    final results = json['result'] as List?;
+    if (results == null || results.isEmpty) return '';
+
+    return results.first.toString().trim();
+  }
+
+  void _emitError(String message) {
+    if (!_resultController!.isClosed) {
+      _resultController!.addError(Exception(message));
+    }
+  }
+
+  String _friendlyNetworkError(String raw) {
+    if (raw.contains('timeout') || raw.contains('Timeout')) {
+      return '网络超时，请检查网络连接';
+    }
+    if (raw.contains('SocketException') || raw.contains('Connection refused')) {
+      return '网络不可用，请检查网络连接';
+    }
+    if (raw.contains('401') || raw.contains('403')) {
+      return 'API 认证失败，请检查 Key';
+    }
+    if (raw.contains('err_no') || raw.contains('错误码')) {
+      return raw.replaceFirst('Exception: ', '').replaceFirst('识别错误：', '');
+    }
+    return '网络错误，请重试';
+  }
+
+  // ==================== 停止和释放 ====================
 
   @override
   Future<void> stopListening() async {
     if (!_isListening) return;
 
-    _mockTimer?.cancel();
-    _mockTimer = null;
-
-    // TODO: 断开 WebSocket 连接或停止云端识别
-
     _isListening = false;
-    await _streamController?.close();
-    _streamController = null;
+    _uploadTimer?.cancel();
+    _uploadTimer = null;
+    await _audioSub?.cancel();
+    _audioSub = null;
+    await _capture.stopCapture();
+
+    // 最后一次上传剩余音频
+    if (_audioBuffer.isNotEmpty) {
+      final chunk = Uint8List.fromList(_audioBuffer);
+      _audioBuffer.clear();
+      try {
+        final text = await _recognizeChunk(chunk);
+        if (text.isNotEmpty && !_resultController!.isClosed) {
+          _resultController!.add(TranscriptSegment(
+            text: text,
+            isFinal: true,
+            timestamp: DateTime.now(),
+          ));
+        }
+      } catch (_) {}
+    }
+
+    await _resultController?.close();
+    _resultController = null;
   }
 
   @override
   Future<void> dispose() async {
     await stopListening();
-    _initialized = false;
-  }
-
-  /// Mock 在线转写
-  /// TODO: 接入真实 API 后删除此方法
-  void _startMockOnlineTranscription() {
-    const mockSentences = [
-      '你好，',
-      '今天天气',
-      '真不错。',
-      '我们一起去',
-      '公园散步吧。',
-      '你想吃',
-      '什么东西？',
-      '中午我们',
-      '可以一起去',
-      '吃饭。',
-      '好的，',
-      '没问题。',
-      '那就这么',
-      '说定了。',
-      '明天见！',
-    ];
-
-    int index = 0;
-
-    _mockTimer = Timer.periodic(
-      const Duration(milliseconds: 1500),
-      (timer) {
-        if (!_isListening) {
-          timer.cancel();
-          return;
-        }
-
-        if (index < mockSentences.length) {
-          _streamController?.add(
-            TranscriptSegment(
-              text: mockSentences[index],
-              isFinal: true,
-              timestamp: DateTime.now(),
-              confidence: 0.98,
-            ),
-          );
-          index++;
-        } else {
-          timer.cancel();
-        }
-      },
-    );
+    _tokenRefreshTimer?.cancel();
+    _tokenRefreshTimer = null;
+    _isInitialized = false;
   }
 }

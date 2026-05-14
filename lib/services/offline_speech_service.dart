@@ -242,7 +242,7 @@ class OfflineSpeechService extends SpeechRecognitionService {
       if (_adapter.isEndpoint(_stream)) {
         final finalText = _adapter.getResultText(_stream).trim();
         if (finalText.isNotEmpty) {
-          final punct = _detectPunctuation();
+          final punct = _detectPunctuation(finalText);
           debugPrint('OfflineASR: 端点 → "$finalText$punct"');
           _emitSegment(TranscriptSegment(
             text: '$finalText$punct\n',
@@ -258,31 +258,54 @@ class OfflineSpeechService extends SpeechRecognitionService {
     }
   }
 
-  /// 根据最近振幅趋势判断标点符号
-  ///
-  /// 规则：
-  ///   结尾上扬（后 1/3 振幅 > 前 2/3）→ 问号 ？
-  ///   短促脉冲（总帧数少 + 高峰值）→ 感叹号 ！
-  ///   平缓下降 → 句号 。
-  String _detectPunctuation() {
+  /// 根据文字内容 + 振幅趋势判断标点符号
+  String _detectPunctuation(String text) {
+    // 优先：文字内容匹配
+    if (_isQuestionText(text)) return '？';
+    if (_isExclamationText(text)) return '！';
+
     if (_recentAmplitudes.length < 6) return '。';
 
-    final third = _recentAmplitudes.length ~/ 3;
-    final earlyAvg = _recentAmplitudes.take(2 * third).reduce((a, b) => a + b) / (2 * third);
-    final lateAvg = _recentAmplitudes.skip(2 * third).reduce((a, b) => a + b) / third;
+    final amps = _recentAmplitudes;
+    final avg = amps.reduce((a, b) => a + b) / amps.length;
+    final peak = amps.reduce((a, b) => a > b ? a : b);
+    final third = amps.length ~/ 3;
+    final earlyAvg = amps.take(2 * third).reduce((a, b) => a + b) / (2 * third);
+    final lateAvg = amps.skip(2 * third).reduce((a, b) => a + b) / third;
 
-    // 结尾上扬 > 20% → 可能在提问
-    if (lateAvg > earlyAvg * 1.2 && lateAvg > 0.02) {
-      return '？';
-    }
+    // 振幅上扬 → 问号
+    if (lateAvg > earlyAvg * 1.3 && lateAvg > avg) return '？';
 
-    // 短句 + 高峰值 → 可能是感叹
-    final peak = _recentAmplitudes.reduce((a, b) => a > b ? a : b);
-    if (_recentAmplitudes.length < 15 && peak > 0.3) {
-      return '！';
-    }
+    // 短句 + 峰值突出 → 感叹号
+    if (amps.length < 20 && peak > avg * 3.0 && peak > 0.005) return '！';
 
     return '。';
+  }
+
+  /// 文本是否包含疑问特征
+  bool _isQuestionText(String text) {
+    const questionWords = [
+      '吗', '呢', '吧',           // 疑问语气词
+      '什么', '怎么', '怎么样',    // 疑问代词
+      '谁', '哪', '哪个', '哪里',  // 疑问代词
+      '几', '多少',               // 数量疑问
+      '是不是', '有没有', '能不能', '可不可以',
+      '为什么', '干嘛', '咋',
+      '？', '?',                  // 已有问号
+    ];
+    return questionWords.any((w) => text.contains(w));
+  }
+
+  /// 文本是否包含感叹特征
+  bool _isExclamationText(String text) {
+    const exclamationWords = [
+      '太', '真', '好', '多',    // 程度词（感叹句常见）
+      '啊', '呀', '哇', '哎',    // 感叹语气词
+      '！', '!',                 // 已有感叹号
+    ];
+    // 需要长度较短（感叹通常简短）
+    if (text.length > 10) return false;
+    return exclamationWords.any((w) => text.contains(w));
   }
 
   void _startMockRecognition() {
