@@ -1,0 +1,6 @@
+此目录用于存放离线语音识别模型文件。
+请将下载的模型文件（.onnx / .bin / .ggml）放入此目录。
+
+支持的模型：
+- sherpa-onnx: .onnx 格式
+- whisper.cpp: .ggml 格式

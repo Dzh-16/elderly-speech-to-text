@@ -1,0 +1,33 @@
+# Flutter / Dart
+.dart_tool/
+.packages
+build/
+*.iml
+*.lock
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# IDE
+.idea/
+.vscode/
+
+# 环境变量（含 API Key）
+.env
+
+# Android
+android/app/build/
+android/.gradle/
+android/local.properties
+
+# iOS
+ios/Pods/
+
+# Windows
+windows/flutter/
+
+# 模型文件（太大，不提交到 GitHub，用户需单独下载）
+assets/models/*.onnx
+assets/models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/
+
+# 但保留 tokens.txt（文本文件，很小）
+!assets/models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/tokens.txt
